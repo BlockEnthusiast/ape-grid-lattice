@@ -1,0 +1,33 @@
+ape-grid
+
+This project comprises two distinct layers:
+
+1. `ape_grid/protocol/` — a Python port of the GridPlus Lattice1 wire
+   protocol, derived directly from GridPlus's TypeScript SDK:
+
+       gridplus-sdk
+       https://github.com/GridPlus/gridplus-sdk
+       Copyright (c) 2019 GridPlus, Inc
+       MIT License
+
+   The port mirrors `gridplus-sdk` module-by-module — each file under
+   `ape_grid/protocol/` documents the upstream TypeScript file(s) it
+   derives from. Algorithms, byte layouts, request/response formats,
+   firmware-version constants, and protocol semantics all originate in
+   `gridplus-sdk`. `ape_grid/calldata.py` is also derived from
+   `gridplus-sdk/packages/sdk/src/calldata/evm.ts`.
+
+2. The rest of the package — the Ape `AccountPlugin` registration, the
+   `AccountContainer` / `GridAccount` adapters, the CLI, persistent app-key
+   storage, and the test suite — is original code added by ape-grid
+   contributors to make the protocol usable as an Ape Framework plugin.
+   This layer is not derived from `gridplus-sdk`.
+
+No `gridplus-sdk` runtime dependency or Node.js bridge is required at
+install or run time, but the test suite (`tests/fixtures/generate.js`)
+uses the same npm libraries `gridplus-sdk` depends on (`crc-32`, `aes-js`,
+`elliptic`, `@ethereumjs/rlp`) to produce reference fixtures that this
+plugin's Python output is asserted against byte-for-byte.
+
+GridPlus and Lattice1 are trademarks of GridPlus, Inc. This project is
+not affiliated with or endorsed by GridPlus, Inc.

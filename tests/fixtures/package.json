@@ -1,0 +1,12 @@
+{
+  "name": "ape-grid-fixtures",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Reference JS fixture generator cross-checking the Python port against gridplus-sdk's same underlying libraries.",
+  "dependencies": {
+    "@ethereumjs/rlp": "5.0.2",
+    "aes-js": "3.1.2",
+    "crc-32": "1.2.2",
+    "elliptic": "6.6.1"
+  }
+}

@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=75.6.0", "wheel"]
+
+[tool.black]
+line-length = 100
+target-version = ["py310", "py311", "py312"]
+
+[tool.mypy]
+exclude = ["build/", "dist/", "docs/"]
+plugins = ["pydantic.mypy"]
+
+[tool.isort]
+line_length = 100
+force_grid_wrap = 0
+include_trailing_comma = true
+multi_line_output = 3
+use_parentheses = true
+known_third_party = ["ape", "click", "rich"]
+skip = ["ape_grid/version.py"]
+
+[tool.pytest.ini_options]
+addopts = """
+    --cov-branch
+    --cov-report term
+    --cov-report html
+    --cov-report xml
+    --cov=ape_grid
+"""
+python_files = "test_*.py"
+testpaths = "tests"
+markers = "fuzzing: Run Hypothesis fuzz test suite"
