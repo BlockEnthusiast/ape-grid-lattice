@@ -122,6 +122,13 @@ class GridAccount(AccountAPI):
             msg_to_sign = encode_defunct(primitive=msg)
         elif use_eip712_package:
             msg_to_sign = msg.signable_message
+        elif isinstance(msg, dict):
+            # Raw EIP-712 typed data dict ({"types", "domain", "primaryType",
+            # "message"}). Convert to a SignableMessage via eth_account.
+            from eth_account.messages import encode_typed_data
+
+            msg_to_sign = encode_typed_data(full_message=msg)
+            use_eip712 = True
         elif isinstance(msg, SignableMessage):
             if msg.version == b"\x01":
                 use_eip712 = True
@@ -156,17 +163,22 @@ class GridAccount(AccountAPI):
     def sign_transaction(self, txn: TransactionAPI, **kwargs) -> Optional[TransactionAPI]:
         # Convert ape's TransactionAPI to the eth_account-shaped dict our
         # GridDeviceClient.sign_transaction expects.
-        receiver = txn.receiver or "0x" + "00" * 20
         data = bytes(txn.data) if txn.data else b""
 
         tx_dict: dict = {
             "nonce": txn.nonce,
             "gas": txn.gas_limit,
-            "to": receiver,
             "value": txn.value,
             "data": data,
             "chainId": txn.chain_id,
         }
+        # Contract creation txs have no receiver — eth_account accepts either
+        # an empty `to` field or omitting the key entirely. Omitting is safest
+        # (avoids type coercion issues). Regular sends set the address.
+        if txn.receiver:
+            tx_dict["to"] = txn.receiver
+        else:
+            tx_dict["to"] = b""
 
         if isinstance(txn, DynamicFeeTransaction):
             tx_dict["type"] = 2

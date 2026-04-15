@@ -1,12 +1,11 @@
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, cast
 
 import click
-import rich
+from ape.cli.arguments import existing_alias_argument, non_existing_alias_argument
+from ape.cli.options import ape_cli_context, skip_confirmation_option
 
-from ape_grid.choices import (
-    existing_alias_argument,
-    non_existing_alias_argument,
-)
+from ape_grid.client import hd_path_to_indices
+from ape_grid.utils import DEFAULT_ETHEREUM_HD_PATH
 
 if TYPE_CHECKING:
     from ape_grid.accounts import GridAccount
@@ -17,46 +16,47 @@ def cli():
     """Commands for managing Grid (Lattice1) hardware wallet accounts."""
 
 
-# ---- helpers ----
-
-def _get_grid_accounts() -> list["GridAccount"]:
-    from ape.utils.basemodel import ManagerAccessMixin
-
+def _filter_accounts(acct) -> bool:
     from ape_grid.accounts import GridAccount
 
-    return [a for a in ManagerAccessMixin.account_manager if isinstance(a, GridAccount)]
+    return isinstance(acct, GridAccount)
 
 
-def _get_container():
-    from ape.utils.basemodel import ManagerAccessMixin
+def _resolve_default_hd_path(cli_ctx) -> str:
+    from ape_grid import GridConfig
 
-    return ManagerAccessMixin.account_manager.containers["grid"]
-
-
-from ape_grid.client import hd_path_to_indices
+    try:
+        cfg = cast(GridConfig, cli_ctx.config_manager.get_config("grid"))
+        return cfg.hd_path
+    except Exception:
+        return DEFAULT_ETHEREUM_HD_PATH
 
 
 # ---- pairing ----
 
-@cli.command(short_help="Save a Grid device id (run before pair)")
+@cli.command()
 @click.argument("device_id")
-def init(device_id):
+@ape_cli_context()
+def init(cli_ctx, device_id):
+    """Save the 6-character Grid device id (run before `pair`)."""
     from ape_grid.client import save_device_id
 
     save_device_id(device_id)
-    rich.print(f"Saved device id [bold]{device_id}[/bold].")
+    cli_ctx.logger.success(f"Saved device id '{device_id}'.")
 
 
-@cli.command(short_help="Pair this client with the Grid device")
+@cli.command()
 @click.option("--device-id", "device_id", default=None,
               help="Override saved device id.")
 @click.option("--secret", "secret", default=None,
-              help="Pairing secret (skip to be prompted after the device shows it).")
-def pair(device_id, secret):
+              help="Pairing secret (skip to be prompted after device shows it).")
+@ape_cli_context()
+def pair(cli_ctx, device_id, secret):
     """
-    Run after `ape grid init <device_id>`. The Lattice will display an
-    8-character pairing code only AFTER the connect handshake — this command
-    does the connect first, then prompts for the code.
+    Pair this client with the Grid device.
+
+    Connect handshake happens first; the Lattice then displays an 8-character
+    code on-screen. Enter it when prompted (masked input).
     """
     from ape_grid.client import make_lattice, save_device_id
 
@@ -64,54 +64,68 @@ def pair(device_id, secret):
         save_device_id(device_id)
 
     lattice = make_lattice(device_id)
-    rich.print("Connecting to device…")
+    cli_ctx.logger.info("Connecting to device…")
     result = lattice.connect()
     if result.is_paired:
-        rich.print("Already paired with this device.")
+        cli_ctx.logger.success("Already paired with this device.")
         return
 
-    rich.print(
-        "[bold]Pairing mode active on the Lattice (60s).[/bold] "
+    cli_ctx.logger.info(
+        "Pairing mode active on the Lattice (60s). "
         "Enter the 8-character code shown on its screen."
     )
     if not secret:
         secret = click.prompt("Pairing secret", hide_input=True).strip()
 
     lattice.pair(secret)
-    rich.print("[bold green]Pairing successful.[/bold green]")
+    cli_ctx.logger.success("Pairing successful.")
 
 
 # ---- account management ----
 
-@cli.command(name="list", short_help="List your Grid accounts")
-def _list():
-    accounts = _get_grid_accounts()
-    if not accounts:
-        rich.print("No Grid accounts found.")
+@cli.command(name="list")
+@ape_cli_context()
+def _list(cli_ctx):
+    """List your Grid accounts."""
+    from ape_grid.accounts import GridAccount
+
+    grid_accounts = list(
+        cli_ctx.account_manager.get_accounts_by_type(type_=GridAccount)
+    )
+    if not grid_accounts:
+        cli_ctx.logger.warning("No Grid accounts found.")
         return
-    for account in accounts:
-        rich.print(f"{account.alias} - {account.address} ({account.hdpath})")
+
+    header = f"Found {len(grid_accounts)} Grid account"
+    header += "s:" if len(grid_accounts) > 1 else ":"
+    click.echo(header)
+    for account in grid_accounts:
+        click.echo(f"  {account.address} (alias: '{account.alias}') ({account.hdpath})")
 
 
-@cli.command(short_help="Add a Grid account")
+@cli.command()
 @non_existing_alias_argument()
 @click.option(
     "--hd-path",
     "hd_path_template",
-    default="m/44'/60'/0'/0/{x}",
-    show_default=True,
-    help="HD path template — use {x} as the account index placeholder.",
+    default=None,
+    help="HD path template — use {x} as the account index placeholder. "
+         "Defaults to the plugin config (`grid.hd_path` in ape-config.yaml) or "
+         f"'{DEFAULT_ETHEREUM_HD_PATH}'.",
 )
 @click.option("--count", default=5, show_default=True,
               help="How many addresses to fetch and choose from.")
-def add(alias, hd_path_template, count):
+@ape_cli_context()
+def add(cli_ctx, alias, hd_path_template, count):
+    """Add a Grid account."""
     from ape_grid.client import get_dongle
     from ape_grid.hdpath import HDBasePath
 
-    container = _get_container()
-    base = HDBasePath(hd_path_template)
+    template = hd_path_template or _resolve_default_hd_path(cli_ctx)
+    base = HDBasePath(template)
     lattice = get_dongle()
 
+    container = cli_ctx.account_manager.containers["grid"]
     candidates: list[tuple[str, str]] = []
     for i in range(count):
         path = base.get_account_path(i)
@@ -120,53 +134,95 @@ def add(alias, hd_path_template, count):
             continue
         addr = addrs[0]
         candidates.append((path.path, addr))
-        rich.print(f"  [{i}] {addr}  ({path.path})")
+        click.echo(f"  [{i}] {addr}  ({path.path})")
 
     if not candidates:
-        raise click.ClickException("No addresses returned from device.")
+        cli_ctx.abort("No addresses returned from device.")
 
     idx = click.prompt("Select account", type=click.IntRange(0, len(candidates) - 1))
     chosen_path, chosen_addr = candidates[idx]
     container.save_account(alias, chosen_addr, chosen_path)
-    rich.print(f"Added Grid account [bold]{alias}[/bold] ({chosen_addr}).")
+    cli_ctx.logger.success(f"Account '{chosen_addr}' added with alias '{alias}'.")
 
 
-@cli.command(short_help="Delete a Grid account")
-@existing_alias_argument()
-def delete(alias):
-    # `alias` here is a resolved GridAccount; container deletion is by name.
-    name = alias.alias
-    _get_container().delete_account(name)
-    rich.print(f"Deleted Grid account '{name}'.")
+@cli.command()
+@existing_alias_argument(account_type=_filter_accounts)
+@ape_cli_context()
+def delete(cli_ctx, alias):
+    """Remove a Grid account."""
+    container = cli_ctx.account_manager.containers["grid"]
+    name = alias.alias if hasattr(alias, "alias") else alias
+    container.delete_account(name)
+    cli_ctx.logger.success(f"Account '{name}' has been removed.")
 
 
-@cli.command(name="delete-all", short_help="Delete all Grid accounts")
-@click.confirmation_option(prompt="Delete ALL Grid accounts?")
-def delete_all():
-    container = _get_container()
-    for alias in list(container.aliases):
-        container.delete_account(alias)
-    rich.print("Deleted all Grid accounts.")
+@cli.command(name="delete-all")
+@skip_confirmation_option("Skip confirmation when removing all accounts.")
+@ape_cli_context()
+def delete_all(cli_ctx, skip_confirmation):
+    """Remove all Grid accounts."""
+    from ape_grid.accounts import GridAccount
+
+    container = cli_ctx.account_manager.containers["grid"]
+    grid_accounts = list(
+        cli_ctx.account_manager.get_accounts_by_type(type_=GridAccount)
+    )
+    if not grid_accounts:
+        cli_ctx.logger.warning("No Grid accounts found.")
+        return
+
+    if not skip_confirmation and not click.confirm("Remove ALL Grid accounts?"):
+        cli_ctx.logger.info("No accounts were removed.")
+        return
+
+    for acct in grid_accounts:
+        container.delete_account(acct.alias)
+        cli_ctx.logger.success(f"Account '{acct.alias}' has been removed.")
 
 
 # ---- signing ----
 
-@cli.command(name="sign-message", short_help="Sign a message with a Grid account")
-@existing_alias_argument()
+@cli.command(name="sign-message")
+@existing_alias_argument(account_type=_filter_accounts)
 @click.argument("message")
-def sign_message(alias, message):
-    sig = alias.sign_message(message)
-    if sig is None:
-        raise click.ClickException("Signing failed or was rejected on the device.")
-    rich.print(f"Signature: {sig.encode_rsv().hex()}")
-
-
-@cli.command(name="verify-message", short_help="Verify a signed message")
-@click.argument("message")
-@click.argument("signature")
-def verify_message(message, signature):
+@ape_cli_context()
+def sign_message(cli_ctx, alias, message):
+    """Sign a message with a Grid account."""
     from eth_account import Account
     from eth_account.messages import encode_defunct
 
-    signer = Account.recover_message(encode_defunct(text=message), signature=signature)
-    rich.print(f"Signer: {signer}")
+    eip191 = encode_defunct(text=message)
+    sig = alias.sign_message(eip191)
+    if sig is None:
+        cli_ctx.abort("Signing failed or was rejected on the device.")
+
+    sig_bytes = sig.encode_rsv()
+    # Verify locally before returning
+    signer = Account.recover_message(eip191, signature=sig_bytes)
+    if signer.lower() != alias.address.lower():
+        cli_ctx.abort(
+            f"Signer mismatch: got {signer}, expected {alias.address}."
+        )
+    click.echo(f"Signature: {sig_bytes.hex()}")
+
+
+@cli.command(name="verify-message")
+@click.argument("message")
+@click.argument("signature")
+@ape_cli_context()
+def verify_message(cli_ctx, message, signature):
+    """Recover and display the signer of a message."""
+    from eth_account import Account
+    from eth_account.messages import encode_defunct
+
+    try:
+        signer = Account.recover_message(encode_defunct(text=message), signature=signature)
+    except ValueError:
+        cli_ctx.abort("Message cannot be verified. Check the signature and try again.")
+
+    alias = (
+        cli_ctx.account_manager[signer].alias
+        if signer in cli_ctx.account_manager
+        else "n/a"
+    )
+    click.echo(f"Signer: {signer}  (alias: {alias})")
